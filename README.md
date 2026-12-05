@@ -4,6 +4,8 @@ Independent maintenance repository for controlled backup and restoration drills.
 
 ## Design boundaries
 
+- Android/Termux is a secondary encrypted-copy endpoint only; see the [device backup runbook](docs/android-secondary-backup-runbook.md). Device-specific inventories and credentials remain private and are not committed.
+
 - Separate from the public NeoTechZGZ application repository.
 - GitHub standard hosted runners are the execution layer only, not a persistent restore service.
 - Production restores target a disposable local Supabase stack inside a temporary runner.
