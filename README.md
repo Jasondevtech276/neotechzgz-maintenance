@@ -37,6 +37,14 @@ API keys and Edge Function secret values are never exported. The workflow record
 
 Do not paste any of these values into issues, pull requests, chat, logs, or repository files.
 
+## Verification status (2026-12-05)
+
+- Latest synthetic restore drill: [GitHub Actions run 47541866171](https://github.com/Jasondevtech276/neotechzgz-maintenance/actions/runs/47541866171), commit 7872a1aa401c23df9d8cfafb38b4400e61958af6, conclusion success.
+- The test used two disposable local Supabase stacks and PostgreSQL 17. It restored 3 synthetic rows with matching content checksum 8b3d88b54d12ed4ae4b8f49cdf59e14b, confirmed RLS enabled with one policy, and passed local Auth and Storage health endpoints.
+- This is a synthetic-only test. It does not prove that the production backup script can restore the canonical project; that workflow has not been run against production.
+- The maintenance repository is public and uses only the standard ubuntu-24.04 hosted runner. GitHub documents standard hosted runner usage as free and unlimited for public repositories. No larger runners or Actions artifacts are used.
+- The production workflow is not yet runnable: the repository currently has none of the required Actions secrets or variables configured. Add them only through GitHub repository Settings; never place them in source files or chat.
+
 ## Current limitations
 
 A database backup is not a whole Supabase project backup. Storage object payloads, project configuration, API key values, JWT signing material, SMTP/provider secrets, Vault secret values, and Edge Function source/deployment metadata require separate, explicitly validated handling. The current production workflow refuses to claim a complete restore when the known platform-managed scope is not covered.
