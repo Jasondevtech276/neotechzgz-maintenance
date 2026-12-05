@@ -41,9 +41,10 @@ Do not paste any of these values into issues, pull requests, chat, logs, or repo
 
 ## Verification status (2026-12-05)
 
-- Latest synthetic restore drill: [GitHub Actions run 47541866171](https://github.com/Jasondevtech276/neotechzgz-maintenance/actions/runs/47541866171), commit 7872a1aa401c23df9d8cfafb38b4400e61958af6, conclusion success.
+- Latest synthetic restore drill: [GitHub Actions run 47548016581](https://github.com/Jasondevtech276/neotechzgz-maintenance/actions/runs/47548016581), commit fea00dade9c4857622c6c77a642e61dd9b465d94, conclusion success.
 - The test used two disposable local Supabase stacks and PostgreSQL 17. It restored 3 synthetic rows with matching content checksum 8b3d88b54d12ed4ae4b8f49cdf59e14b, confirmed RLS enabled with one policy, and passed local Auth and Storage health endpoints.
-- This is a synthetic-only test. It does not prove that the production backup script can restore the canonical project; that workflow has not been run against production.
+- Expanded checks matched 29 catalog-object fingerprints, 4 application/Auth table and sequence checksums, Auth schema/trigger fingerprints, Auth table counts, custom-role metadata and extension versions. Supabase-managed _realtime data is excluded from application data checksums.
+- This remains a synthetic-only test. It does not prove that the production backup script can restore the canonical project; that workflow has not been run against production.
 - The maintenance repository is public and uses only the standard ubuntu-24.04 hosted runner. GitHub documents standard hosted runner usage as free and unlimited for public repositories. No larger runners or Actions artifacts are used.
 - The production workflow is not yet runnable: the repository currently has none of the required Actions secrets or variables configured. Add them only through GitHub repository Settings; never place them in source files or chat.
 
@@ -58,4 +59,4 @@ The last read-only production baseline was PostgreSQL 17.11, with three Auth use
 - Weekly: synthetic local Supabase restore drill.
 - Before any production backup/restore change: code review and a successful synthetic drill.
 - Production backup/restore: manual only until storage, key custody, and retention are explicitly selected.
-- Review pinned CLI/action versions monthly and update through a reviewed change plus a successful drill.
+- Dependabot checks pinned GitHub Actions dependencies monthly; review pinned CLI/action versions and update through a reviewed change plus a successful drill.
