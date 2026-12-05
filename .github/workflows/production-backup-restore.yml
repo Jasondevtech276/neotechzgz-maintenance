@@ -1,0 +1,47 @@
+name: Production backup and disposable Supabase restore
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirmation:
+        description: "Type BACKUP_AND_RESTORE_CANONICAL_TO_DISPOSABLE_LOCAL to permit read-only export and local restore."
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: neotechzgz-production-backup-restore
+  cancel-in-progress: false
+
+jobs:
+  backup-restore:
+    if: inputs.confirmation == 'BACKUP_AND_RESTORE_CANONICAL_TO_DISPOSABLE_LOCAL'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    env:
+      SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+      SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+      BACKUP_AGE_IDENTITY: ${{ secrets.BACKUP_AGE_IDENTITY }}
+      BACKUP_AGE_RECIPIENT: ${{ vars.BACKUP_AGE_RECIPIENT }}
+      SUPABASE_TELEMETRY_DISABLED: "true"
+    steps:
+      - name: Checkout maintenance repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+
+      - name: Install pinned Supabase CLI
+        uses: supabase/setup-cli@689adcfb80d947100a1eab127289b97d1fb07b13
+        with:
+          version: 3.5.0
+
+      - name: Install encryption and inventory tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends age zstd jq
+          age --version
+          zstd --version
+
+      - name: Encrypted backup and isolated local restore
+        shell: bash
+        run: bash scripts/production-backup-restore.sh

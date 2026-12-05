@@ -38,20 +38,45 @@ get_local_keys() {
   DB_URL="postgresql://postgres:postgres@127.0.0.1:54322/postgres"
   test -n "$API_URL"
   test -n "$ANON_KEY"
+  case "$API_URL" in
+    http://127.0.0.1:*|http://localhost:*) ;;
+    *) echo "::error::Refusing non-local Supabase API URL."; exit 1 ;;
+  esac
 }
 
 pg_container() {
   docker run --rm --network host \
-    --volume "$WORK:/work" \
+    --user "$(id -u):$(id -g)" \
+    --volume "$WORK:/work:rw" \
     --env DB_URL="$DB_URL" \
+    --env HOME=/tmp \
     postgres:17-bookworm "$@"
 }
 
 echo "Supabase CLI: $(supabase --version)"
 docker version --format 'Docker server: {{.Server.Version}}'
+echo "Starting first disposable Supabase stack..."
 start_stack "$WORK/start-1.log"
 get_local_keys
+echo "Local API endpoint validated (localhost only)."
+echo "Checking local PostgreSQL readiness..."
+ready=0
+for _ in $(seq 1 30); do
+  if pg_container pg_isready --dbname="$DB_URL" >/dev/null 2>&1; then
+    ready=1
+    break
+  fi
+  sleep 2
+done
+if [ "$ready" -ne 1 ]; then
+  echo "::error::Local PostgreSQL was not ready after 60 seconds."
+  docker ps --format 'table {{.Names}}\t{{.Status}}' | head -n 40
+  tail -n 40 "$WORK/start-1.log" | redact >&2
+  exit 1
+fi
+echo "Local PostgreSQL is accepting connections."
 
+echo "Applying synthetic fixture migrations to disposable source stack..."
 (cd "$ROOT" && supabase db reset --local) >"$WORK/db-reset-1.log" 2>&1 || {
   echo "::error::Migrations failed on the first disposable Supabase stack."
   tail -n 50 "$WORK/db-reset-1.log" | redact >&2
@@ -65,31 +90,52 @@ INSERT INTO maintenance_drill.records (record_id, record_key, owner_id, payload)
 ('33333333-3333-4333-8333-333333333333', 'fixture-003', 'cccccccc-cccc-4ccc-8ccc-cccccccccccc', '{"kind":"synthetic","value":43}');
 SQL
 
+echo "Inserting and validating synthetic rows..."
 source_major="$(pg_container psql "$DB_URL" -XAtqc 'SHOW server_version_num')"
+echo "Synthetic source PostgreSQL major: $((source_major / 10000))"
 test "$((source_major / 10000))" -eq 17
 source_checksum="$(pg_container psql "$DB_URL" -XAtqc "SELECT md5(string_agg(record_id::text || record_key || payload::text, '' ORDER BY record_id)) FROM maintenance_drill.records")"
 source_count="$(pg_container psql "$DB_URL" -XAtqc 'SELECT count(*) FROM maintenance_drill.records')"
 test "$source_count" = "3"
 
 # Data-only archive: the schema/RLS policy is recreated from the version-controlled migration.
+echo "Creating temporary data-only custom-format dump..."
 pg_container pg_dump --format=custom --data-only --no-owner --no-acl \
   --schema=maintenance_drill --file=/work/restore-drill.dump "$DB_URL"
 test -s "$WORK/restore-drill.dump"
 pg_container pg_restore --list /work/restore-drill.dump >/dev/null
 
 # Destroy the first disposable stack, start a clean one, and replay migrations.
+echo "Destroying first disposable stack..."
 (cd "$ROOT" && supabase stop --no-backup) >"$WORK/stop-1.log" 2>&1
+echo "Starting a fresh disposable restore target..."
 start_stack "$WORK/start-2.log"
 get_local_keys
+ready=0
+for _ in $(seq 1 30); do
+  if pg_container pg_isready --dbname="$DB_URL" >/dev/null 2>&1; then
+    ready=1
+    break
+  fi
+  sleep 2
+done
+if [ "$ready" -ne 1 ]; then
+  echo "::error::Fresh local PostgreSQL restore target was not ready after 60 seconds."
+  docker ps --format 'table {{.Names}}\t{{.Status}}' | head -n 40
+  tail -n 40 "$WORK/start-2.log" | redact >&2
+  exit 1
+fi
 (cd "$ROOT" && supabase db reset --local) >"$WORK/db-reset-2.log" 2>&1 || {
   echo "::error::Migrations failed on the clean restore target."
   tail -n 50 "$WORK/db-reset-2.log" | redact >&2
   exit 1
 }
 
+echo "Restoring data-only dump into the clean local stack..."
 pg_container pg_restore --exit-on-error --no-owner --no-acl \
   --dbname="$DB_URL" /work/restore-drill.dump
 
+echo "Comparing restored synthetic rows, checksum, and RLS metadata..."
 target_count="$(pg_container psql "$DB_URL" -XAtqc 'SELECT count(*) FROM maintenance_drill.records')"
 target_checksum="$(pg_container psql "$DB_URL" -XAtqc "SELECT md5(string_agg(record_id::text || record_key || payload::text, '' ORDER BY record_id)) FROM maintenance_drill.records")"
 rls_enabled="$(pg_container psql "$DB_URL" -XAtqc "SELECT relrowsecurity FROM pg_class WHERE oid='maintenance_drill.records'::regclass")"
