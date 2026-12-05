@@ -49,7 +49,8 @@ source_psql() {
 local_psql() {
   docker run --rm --network host --user "$(id -u):$(id -g)" \
     --env DB_URL="$LOCAL_DB_URL" --env HOME=/tmp \
-    --volume "$ROOT:/repo:ro" --volume "$RESTORED:/restored:ro" "$PG_IMAGE" \
+    --volume "$ROOT:/repo:ro" --volume "$RESTORED:/restored:ro" \
+    --volume "$WORK:/work:ro" "$PG_IMAGE" \
     bash -lc 'exec psql "$DB_URL" -X -v ON_ERROR_STOP=1 "$@"' bash "$@"
 }
 
@@ -100,6 +101,13 @@ if [ "$((SOURCE_VERSION / 10000))" -ne 17 ]; then
   exit 1
 fi
 
+source_psql -XAt -f "/repo/scripts/restore-catalog-fingerprint.sql" | sort > "$WORK/source-catalog-start.txt"
+source_psql -XAt -f "/repo/scripts/restore-data-checksums.psql" | sort > "$WORK/source-data-start.txt"
+source_psql -XAt -f "/repo/scripts/auth-restore-fingerprint.sql" | sort > "$WORK/source-auth-start.txt"
+source_psql -XAt -f "/repo/scripts/auth-restore-post-fingerprint.sql" | sort > "$WORK/source-auth-post-start.txt"
+source_psql -XAt -f "/repo/scripts/role-fingerprint.sql" | sort > "$WORK/source-role-start.txt"
+source_psql -XAt -f "/repo/scripts/extension-fingerprint.sql" | sort > "$WORK/source-extension-start.txt"
+
 source_psql -Atqc "
 SELECT jsonb_pretty(jsonb_build_object(
   'project_ref', '$PROJECT_REF',
@@ -118,9 +126,23 @@ SELECT jsonb_pretty(jsonb_build_object(
   'migration_count', (SELECT count(*) FROM supabase_migrations.schema_migrations),
   'extensions', (SELECT coalesce(jsonb_agg(jsonb_build_object('name',extname,'version',extversion) ORDER BY extname),'[]'::jsonb) FROM pg_extension),
   'public_policies', (SELECT count(*) FROM pg_policies WHERE schemaname='public'),
-  'auth_user_trigger_count', (SELECT count(*) FROM pg_trigger WHERE tgrelid='auth.users'::regclass AND NOT tgisinternal)
+  'auth_user_trigger_count', (SELECT count(*) FROM pg_trigger WHERE tgrelid IN ('auth.users'::regclass,'auth.identities'::regclass) AND NOT tgisinternal)
 ))" > "$PACKAGE/database-inventory.json"
 chmod 600 "$PACKAGE/database-inventory.json"
+
+source_psql -XAt -f "/repo/scripts/auth-table-counts.psql" | sort > "$PACKAGE/auth-table-counts.txt"
+while IFS='|' read -r table_name row_count; do
+  case "$table_name" in
+    auth.users|auth.identities|auth.sessions|auth.refresh_tokens|auth.instances|auth.schema_migrations)
+      ;;
+    *)
+      if [[ "$row_count" =~ ^[0-9]+$ ]] && [ "$row_count" -gt 0 ]; then
+        echo "::error::Unsupported non-empty Auth table detected: $table_name ($row_count rows). Restore is blocked rather than silently omitting Auth data."
+        exit 1
+      fi
+      ;;
+  esac
+done < "$PACKAGE/auth-table-counts.txt"
 
 # Fail closed when any platform-managed payload lacks a validated exporter.
 STORAGE_BUCKETS="$(source_psql -Atqc 'SELECT count(*) FROM storage.buckets')"
@@ -200,7 +222,7 @@ source_pg_dump --format=custom --data-only --no-owner --no-acl \
   --file=/backup/auth-users-identities.dump
 test -s "$PACKAGE/auth-users-identities.dump"
 
-# Export only user-defined triggers attached to auth.users. The function body is in schema.sql.
+# Export user-defined triggers on auth.users/auth.identities. The post-restore fingerprint rejects missing or mismatched trigger functions.
 source_psql -Atqc "
 SELECT pg_get_triggerdef(t.oid) || ';'
 FROM pg_trigger t
@@ -209,13 +231,29 @@ WHERE t.tgrelid IN ('auth.users'::regclass,'auth.identities'::regclass)
 ORDER BY t.tgname" > "$PACKAGE/auth-users-triggers.sql"
 chmod 600 "$PACKAGE"/*
 
-SOURCE_AUTH_FP="$(source_psql -At -f "/repo/scripts/auth-restore-fingerprint.sql")"
-if [ -z "$SOURCE_AUTH_FP" ]; then
-  echo "::error::Could not calculate the source Auth compatibility fingerprint."
+source_psql -XAt -f "/repo/scripts/restore-catalog-fingerprint.sql" | sort > "$PACKAGE/catalog-fingerprint.txt"
+source_psql -XAt -f "/repo/scripts/restore-data-checksums.psql" | sort > "$PACKAGE/data-checksums.txt"
+source_psql -XAt -f "/repo/scripts/auth-restore-fingerprint.sql" | sort > "$PACKAGE/auth-schema-fingerprint.txt"
+source_psql -XAt -f "/repo/scripts/auth-restore-post-fingerprint.sql" | sort > "$PACKAGE/auth-post-fingerprint.txt"
+source_psql -XAt -f "/repo/scripts/role-fingerprint.sql" | sort > "$PACKAGE/role-fingerprint.txt"
+source_psql -XAt -f "/repo/scripts/extension-fingerprint.sql" | sort > "$PACKAGE/extension-fingerprint.txt"
+source_psql -XAt -f "/repo/scripts/public-table-row-counts.psql" | sort > "$PACKAGE/public-row-counts.txt"
+
+# Separate pg_dump/CLI operations must observe a stable source. Abort if schema,
+# app data, Auth users/identities, custom role metadata, or extensions changed.
+diff -u "$WORK/source-catalog-start.txt" "$PACKAGE/catalog-fingerprint.txt"
+diff -u "$WORK/source-data-start.txt" "$PACKAGE/data-checksums.txt"
+diff -u "$WORK/source-auth-start.txt" "$PACKAGE/auth-schema-fingerprint.txt"
+diff -u "$WORK/source-auth-post-start.txt" "$PACKAGE/auth-post-fingerprint.txt"
+diff -u "$WORK/source-role-start.txt" "$PACKAGE/role-fingerprint.txt"
+diff -u "$WORK/source-extension-start.txt" "$PACKAGE/extension-fingerprint.txt"
+
+SOURCE_AUTH_FP="$(cat "$PACKAGE/auth-schema-fingerprint.txt")"
+SOURCE_AUTH_POST_FP="$(cat "$PACKAGE/auth-post-fingerprint.txt")"
+if [ -z "$SOURCE_AUTH_FP" ] || [ -z "$SOURCE_AUTH_POST_FP" ]; then
+  echo "::error::Could not calculate source Auth compatibility fingerprints."
   exit 1
 fi
-
-source_psql -XAt -f "/repo/scripts/public-table-row-counts.psql" | sort > "$PACKAGE/public-row-counts.txt"
 
 python3 - "$PACKAGE" "$SOURCE_VERSION" "$API_KEY_COUNT" <<'PY'
 import hashlib, json, sys
@@ -235,12 +273,17 @@ manifest = {
     "backup_scope": [
         "Supabase CLI application roles/schema/data",
         "supabase_migrations schema and history",
-        "Auth users and identities only",
-        "user-defined auth.users triggers",
-        "redacted Auth config and metadata-only API key/Edge inventory"
+        "Auth users and identities only, with source/target data checksums",
+        "auth.users and auth.identities user-defined triggers and trigger-function fingerprints",
+        "full application catalog fingerprint, per-table data checksums and sequence states",
+        "Auth table-count inventory with unsupported non-empty Auth datasets blocked",
+        "custom vercel_app role metadata and extension-version fingerprints",
+        "redacted Auth config and metadata-only API key/Edge inventory (audit only)"
     ],
     "excluded_or_not_replayed": [
         "auth.sessions and auth.refresh_tokens (users must sign in again)",
+        "Auth MFA/SSO/audit and other non-empty unsupported Auth tables (preflight fails closed)",
+        "Auth project configuration is recorded redacted for audit only; it is not applied to local Supabase",
         "Storage payloads (preflight requires zero buckets and zero objects)",
         "Vault secret values (preflight requires zero secrets)",
         "Edge Function code/config (preflight requires zero deployed functions)",
@@ -285,6 +328,19 @@ PY
 }
 LOCAL_DB_URL="postgresql://postgres:postgres@127.0.0.1:54322/postgres"
 
+local_psql -XAt -f "/repo/scripts/extension-fingerprint.sql" | sort > "$WORK/target-extension-start.txt"
+diff -u "$RESTORED/extension-fingerprint.txt" "$WORK/target-extension-start.txt"
+
+local_psql -XAt -f "/repo/scripts/auth-table-counts.psql" | sort > "$WORK/target-auth-table-counts-start.txt"
+for table_name in auth.instances auth.schema_migrations; do
+  source_count="$(awk -F'|' -v t="$table_name" '$1==t {print $2}' "$RESTORED/auth-table-counts.txt")"
+  target_count="$(awk -F'|' -v t="$table_name" '$1==t {print $2}' "$WORK/target-auth-table-counts-start.txt")"
+  if [ -z "$source_count" ] || [ "$source_count" != "$target_count" ]; then
+    echo "::error::Auth platform baseline table count mismatch: $table_name"
+    exit 1
+  fi
+done
+
 LOCAL_AUTH_USERS="$(local_psql -Atqc 'SELECT count(*) FROM auth.users')"
 LOCAL_AUTH_IDENTITIES="$(local_psql -Atqc 'SELECT count(*) FROM auth.identities')"
 if [ "$LOCAL_AUTH_USERS" -ne 0 ] || [ "$LOCAL_AUTH_IDENTITIES" -ne 0 ]; then
@@ -304,14 +360,69 @@ local_psql -f "/restored/history-schema.sql"
 local_psql -f "/restored/roles.sql"
 local_psql -f "/restored/schema.sql"
 
+local_psql -XAt -f "/repo/scripts/role-fingerprint.sql" | sort > "$WORK/target-role-fingerprint.txt"
+diff -u "$RESTORED/role-fingerprint.txt" "$WORK/target-role-fingerprint.txt"
+
 local_pg_restore --data-only --disable-triggers --no-owner --no-acl --exit-on-error \
   /backup/auth-users-identities.dump
 local_psql -f "/restored/data.sql"
 local_psql -f "/restored/history-data.sql"
 
+local_psql -XAtqc "
+SELECT format('DROP TRIGGER IF EXISTS %I ON %I.%I;',t.tgname,n.nspname,c.relname)
+FROM pg_trigger t
+JOIN pg_class c ON c.oid=t.tgrelid
+JOIN pg_namespace n ON n.oid=c.relnamespace
+WHERE n.nspname='auth' AND c.relname IN ('users','identities') AND NOT t.tgisinternal
+ORDER BY c.relname,t.tgname" > "$WORK/drop-auth-triggers.sql"
+if [ -s "$WORK/drop-auth-triggers.sql" ]; then
+  local_psql -f "/work/drop-auth-triggers.sql"
+fi
 if [ -s "$RESTORED/auth-users-triggers.sql" ]; then
   local_psql -f "/restored/auth-users-triggers.sql"
 fi
+
+TARGET_AUTH_POST_FP="$(local_psql -At -f "/repo/scripts/auth-restore-post-fingerprint.sql")"
+if [ "$SOURCE_AUTH_POST_FP" != "$TARGET_AUTH_POST_FP" ]; then
+  echo "::error::Auth trigger/function definitions differ after restore."
+  exit 1
+fi
+
+local_psql -XAt -f "/repo/scripts/restore-catalog-fingerprint.sql" | sort > "$WORK/target-catalog-fingerprint.txt"
+local_psql -XAt -f "/repo/scripts/restore-data-checksums.psql" | sort > "$WORK/target-data-checksums.txt"
+local_psql -XAt -f "/repo/scripts/auth-restore-fingerprint.sql" | sort > "$WORK/target-auth-fingerprint.txt"
+local_psql -XAt -f "/repo/scripts/role-fingerprint.sql" | sort > "$WORK/target-role-fingerprint-final.txt"
+local_psql -XAt -f "/repo/scripts/extension-fingerprint.sql" | sort > "$WORK/target-extension-fingerprint-final.txt"
+local_psql -XAt -f "/repo/scripts/auth-table-counts.psql" | sort > "$WORK/target-auth-table-counts-final.txt"
+
+diff -u "$RESTORED/catalog-fingerprint.txt" "$WORK/target-catalog-fingerprint.txt"
+diff -u "$RESTORED/data-checksums.txt" "$WORK/target-data-checksums.txt"
+diff -u "$RESTORED/auth-schema-fingerprint.txt" "$WORK/target-auth-fingerprint.txt"
+diff -u "$RESTORED/role-fingerprint.txt" "$WORK/target-role-fingerprint-final.txt"
+diff -u "$RESTORED/extension-fingerprint.txt" "$WORK/target-extension-fingerprint-final.txt"
+
+for table_name in auth.instances auth.schema_migrations; do
+  source_count="$(awk -F'|' -v t="$table_name" '$1==t {print $2}' "$RESTORED/auth-table-counts.txt")"
+  target_count="$(awk -F'|' -v t="$table_name" '$1==t {print $2}' "$WORK/target-auth-table-counts-final.txt")"
+  if [ -z "$source_count" ] || [ "$source_count" != "$target_count" ]; then
+    echo "::error::Auth platform baseline table count mismatch after restore: $table_name"
+    exit 1
+  fi
+done
+while IFS='|' read -r table_name row_count; do
+  case "$table_name" in
+    auth.users|auth.identities|auth.sessions|auth.refresh_tokens|auth.instances|auth.schema_migrations)
+      ;;
+    *)
+      if [[ "$row_count" =~ ^[0-9]+$ ]] && [ "$row_count" -ne 0 ]; then
+        echo "::error::Unexpected data in unsupported local Auth table: $table_name ($row_count rows)."
+        exit 1
+      fi
+      ;;
+  esac
+done < "$WORK/target-auth-table-counts-final.txt"
+test "$(awk -F'|' '$1=="auth.sessions" {print $2}' "$WORK/target-auth-table-counts-final.txt")" = "0"
+test "$(awk -F'|' '$1=="auth.refresh_tokens" {print $2}' "$WORK/target-auth-table-counts-final.txt")" = "0"
 
 local_psql -XAt -f "/repo/scripts/public-table-row-counts.psql" | sort > "$WORK/restored-public-row-counts.txt"
 if ! diff -u "$RESTORED/public-row-counts.txt" "$WORK/restored-public-row-counts.txt"; then
@@ -346,6 +457,9 @@ echo "PostgreSQL major: $((SOURCE_VERSION / 10000))"
 echo "Auth users: $TARGET_AUTH_USERS; identities: $TARGET_AUTH_IDENTITIES"
 echo "Migration history rows: $TARGET_MIGRATIONS"
 echo "Public RLS policies: $TARGET_POLICIES"
+echo "Catalog objects verified: $(wc -l < "$WORK/target-catalog-fingerprint.txt" | tr -d ' ')"
+echo "Data table/sequence checksums verified: $(wc -l < "$WORK/target-data-checksums.txt" | tr -d ' ')"
+echo "Auth schema/triggers, custom role and extension fingerprints: matched"
 echo "Storage buckets/objects: $TARGET_BUCKETS/$TARGET_OBJECTS"
 echo "Vault secrets: $TARGET_VAULT; Realtime table members: $TARGET_REALTIME_MEMBERS"
 echo "API key metadata records inventoried: $API_KEY_COUNT"

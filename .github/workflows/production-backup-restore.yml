@@ -17,7 +17,7 @@ concurrency:
 
 jobs:
   backup-restore:
-    if: inputs.confirmation == 'BACKUP_AND_RESTORE_CANONICAL_TO_DISPOSABLE_LOCAL'
+    if: github.ref == 'refs/heads/main' && inputs.confirmation == 'BACKUP_AND_RESTORE_CANONICAL_TO_DISPOSABLE_LOCAL'
     runs-on: ubuntu-24.04
     timeout-minutes: 50
     env:

@@ -48,6 +48,7 @@ pg_container() {
   docker run --rm --interactive --network host \
     --user "$(id -u):$(id -g)" \
     --volume "$WORK:/work:rw" \
+    --volume "$ROOT/scripts:/scripts:ro" \
     --env DB_URL="$DB_URL" \
     --env HOME=/tmp \
     postgres:17-bookworm "$@"
@@ -108,6 +109,19 @@ if [[ ! "$source_checksum" =~ ^[0-9a-f]{32}$ ]]; then
   pg_container psql "$DB_URL" -X -c 'TABLE maintenance_drill.records' >&2 || true
   exit 1
 fi
+
+echo "Fingerprinting source catalog, Auth, roles, extensions, and application data..."
+pg_container psql "$DB_URL" -XAt -f /scripts/restore-catalog-fingerprint.sql | sort > "$WORK/source-catalog-fingerprint.txt"
+pg_container psql "$DB_URL" -XAt -f /scripts/restore-data-checksums.psql | sort > "$WORK/source-data-checksums.txt"
+pg_container psql "$DB_URL" -XAt -f /scripts/auth-restore-fingerprint.sql | sort > "$WORK/source-auth-fingerprint.txt"
+pg_container psql "$DB_URL" -XAt -f /scripts/auth-restore-post-fingerprint.sql | sort > "$WORK/source-auth-post-fingerprint.txt"
+pg_container psql "$DB_URL" -XAt -f /scripts/auth-table-counts.psql | sort > "$WORK/source-auth-table-counts.txt"
+pg_container psql "$DB_URL" -XAt -f /scripts/role-fingerprint.sql | sort > "$WORK/source-role-fingerprint.txt"
+pg_container psql "$DB_URL" -XAt -f /scripts/extension-fingerprint.sql | sort > "$WORK/source-extension-fingerprint.txt"
+source_catalog_objects="$(wc -l < "$WORK/source-catalog-fingerprint.txt" | tr -d ' ')"
+source_data_tables="$(wc -l < "$WORK/source-data-checksums.txt" | tr -d ' ')"
+echo "Source catalog objects fingerprinted: $source_catalog_objects"
+echo "Source application/Auth data tables checksummed: $source_data_tables"
 
 # Data-only archive: the schema/RLS policy is recreated from the version-controlled migration.
 echo "Creating temporary data-only custom-format dump..."
@@ -176,6 +190,22 @@ echo "rls_enabled=$rls_enabled policy_count=$policy_count"
   exit 1
 }
 
+echo "Verifying full catalog fingerprint and per-table data checksums..."
+pg_container psql "$DB_URL" -XAt -f /scripts/restore-catalog-fingerprint.sql | sort > "$WORK/target-catalog-fingerprint.txt"
+pg_container psql "$DB_URL" -XAt -f /scripts/restore-data-checksums.psql | sort > "$WORK/target-data-checksums.txt"
+pg_container psql "$DB_URL" -XAt -f /scripts/auth-restore-fingerprint.sql | sort > "$WORK/target-auth-fingerprint.txt"
+pg_container psql "$DB_URL" -XAt -f /scripts/auth-restore-post-fingerprint.sql | sort > "$WORK/target-auth-post-fingerprint.txt"
+pg_container psql "$DB_URL" -XAt -f /scripts/auth-table-counts.psql | sort > "$WORK/target-auth-table-counts.txt"
+pg_container psql "$DB_URL" -XAt -f /scripts/role-fingerprint.sql | sort > "$WORK/target-role-fingerprint.txt"
+pg_container psql "$DB_URL" -XAt -f /scripts/extension-fingerprint.sql | sort > "$WORK/target-extension-fingerprint.txt"
+diff -u "$WORK/source-catalog-fingerprint.txt" "$WORK/target-catalog-fingerprint.txt"
+diff -u "$WORK/source-data-checksums.txt" "$WORK/target-data-checksums.txt"
+diff -u "$WORK/source-auth-fingerprint.txt" "$WORK/target-auth-fingerprint.txt"
+diff -u "$WORK/source-auth-post-fingerprint.txt" "$WORK/target-auth-post-fingerprint.txt"
+diff -u "$WORK/source-auth-table-counts.txt" "$WORK/target-auth-table-counts.txt"
+diff -u "$WORK/source-role-fingerprint.txt" "$WORK/target-role-fingerprint.txt"
+diff -u "$WORK/source-extension-fingerprint.txt" "$WORK/target-extension-fingerprint.txt"
+
 echo "Checking local Auth health endpoint..."
 curl --fail --silent --show-error -H "apikey: $ANON_KEY" "$API_URL/auth/v1/health" >/dev/null
 echo "Checking local Storage health endpoint..."
@@ -186,5 +216,8 @@ echo "PostgreSQL major: 17"
 echo "Restored synthetic rows: $target_count"
 echo "Synthetic checksum: $target_checksum"
 echo "RLS enabled: $rls_enabled; policies: $policy_count"
+echo "Catalog objects verified: $source_catalog_objects"
+echo "Application/Auth table checksums verified: $source_data_tables"
+echo "Auth schema, triggers, table counts, role and extension fingerprints: matched"
 echo "Auth and Storage local health endpoints: OK"
 echo "No production secrets, database URLs, or backup artifacts were persisted."

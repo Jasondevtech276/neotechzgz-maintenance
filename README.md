@@ -24,7 +24,7 @@ The local-supabase-restore-drill workflow runs weekly and on demand. It starts a
 
 The production-backup-restore workflow is manual only. It requires repository secrets and a deliberate confirmation string. It is not scheduled and does not upload a backup to GitHub or R2. It creates an encrypted backup in runner-local storage, restores it into a disposable local Supabase stack, verifies it, and removes local plaintext and encrypted files when the job ends.
 
-The workflow is fail-closed. It rejects unexpected project identities, PostgreSQL versions, schema drift, non-empty Storage, deployed Edge Functions, Vault secrets, and Realtime publication members until the corresponding exporters/restorers have been validated. Auth users and identities are exported separately from the Supabase-managed schema. Sessions and refresh tokens are intentionally not restored; users will authenticate again.
+The workflow is fail-closed. It rejects unexpected project identities, PostgreSQL versions, schema drift, non-empty Storage, deployed Edge Functions, Vault secrets, and Realtime publication members until the corresponding exporters/restorers have been validated. Auth users and identities are exported separately from the Supabase-managed schema. Sessions and refresh tokens are intentionally not restored; users will authenticate again. Auth project configuration is captured redacted for audit only, not replayed. The workflow refuses to proceed if unsupported Auth datasets (for example MFA/SSO/audit tables) contain data.
 
 API keys and Edge Function secret values are never exported. The workflow records API-key names/types/prefixes and secret names only. Their values must be reissued separately when a destination project is provisioned. The workflow must never print or store those values.
 
@@ -47,7 +47,7 @@ Do not paste any of these values into issues, pull requests, chat, logs, or repo
 
 ## Current limitations
 
-A database backup is not a whole Supabase project backup. Storage object payloads, project configuration, API key values, JWT signing material, SMTP/provider secrets, Vault secret values, and Edge Function source/deployment metadata require separate, explicitly validated handling. The current production workflow refuses to claim a complete restore when the known platform-managed scope is not covered.
+A database backup is not a whole Supabase project backup. Storage object payloads, project configuration, API key values, JWT signing material, SMTP/provider secrets, Vault secret values, and Edge Function source/deployment metadata require separate, explicitly validated handling. The current production workflow refuses to claim a complete restore when the known platform-managed scope is not covered. It fingerprints application DDL, RLS policies, grants, triggers, functions, types, sequences and per-table row data; it also checks Auth users/identities, custom triggers, role metadata and extension versions.
 
 The last read-only production baseline was PostgreSQL 17.11, with three Auth users and identities and zero Storage buckets/objects, Edge Functions, and Vault secrets. Each workflow run must re-check this; the document is not a current-state authority.
 

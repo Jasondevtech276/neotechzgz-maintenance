@@ -1,0 +1,43 @@
+\set ON_ERROR_STOP on
+WITH app_tables AS (
+  SELECT n.nspname, c.relname
+  FROM pg_class c
+  JOIN pg_namespace n ON n.oid=c.relnamespace
+  WHERE c.relkind IN ('r','p')
+    AND n.nspname NOT IN (
+      'pg_catalog','information_schema','auth','storage','vault','realtime',
+      'extensions','graphql','graphql_public','pgbouncer','pgsodium',
+      'pgsodium_masks','pgmq','cron','net','supabase_functions','supabase_vault'
+    )
+    AND n.nspname !~ '^pg_'
+),
+queries AS (
+  SELECT format(
+    'SELECT %L || ''|'' || count(*)::text || ''|'' || md5(coalesce(string_agg(md5(to_jsonb(t)::text), '''' ORDER BY to_jsonb(t)::text), '''')) FROM %I.%I AS t;',
+    nspname||'.'||relname,nspname,relname
+  ) AS query
+  FROM app_tables
+
+  UNION ALL
+  SELECT
+    'SELECT ''auth.users'' || ''|'' || count(*)::text || ''|'' || md5(coalesce(string_agg(md5(to_jsonb(t)::text), '''' ORDER BY to_jsonb(t)::text), '''')) FROM auth.users AS t;'
+
+  UNION ALL
+  SELECT
+    'SELECT ''auth.identities'' || ''|'' || count(*)::text || ''|'' || md5(coalesce(string_agg(md5(to_jsonb(t)::text), '''' ORDER BY to_jsonb(t)::text), '''')) FROM auth.identities AS t;'
+
+  UNION ALL
+  SELECT format(
+    'SELECT %L || ''|sequence|'' || coalesce(last_value::text,''NULL'') FROM pg_sequences WHERE schemaname=%L AND sequencename=%L;',
+    'sequence:'||schemaname||'.'||sequencename,schemaname,sequencename
+  )
+  FROM pg_sequences
+  WHERE schemaname NOT IN (
+    'pg_catalog','information_schema','auth','storage','vault','realtime',
+    'extensions','graphql','graphql_public','pgbouncer','pgsodium',
+    'pgsodium_masks','pgmq','cron','net','supabase_functions','supabase_vault'
+  )
+    AND schemaname !~ '^pg_'
+)
+SELECT query FROM queries ORDER BY query
+\gexec
