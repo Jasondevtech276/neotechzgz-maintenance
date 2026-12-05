@@ -149,19 +149,38 @@ pg_container pg_restore --exit-on-error --no-owner --no-acl \
 
 echo "Comparing restored synthetic rows, checksum, and RLS metadata..."
 target_count="$(pg_container psql "$DB_URL" -XAtqc 'SELECT count(*) FROM maintenance_drill.records')"
-target_checksum="$(pg_container psql "$DB_URL" -XAtqc "SELECT md5(string_agg(record_id::text || record_key || payload::text, '' ORDER BY record_id)) FROM maintenance_drill.records")"
+target_checksum="$(pg_container psql "$DB_URL" -XAtqc "SELECT md5(coalesce(string_agg(record_id::text || '|' || record_key || '|' || payload::text, E'\n' ORDER BY record_id), '')) FROM maintenance_drill.records")"
 rls_enabled="$(pg_container psql "$DB_URL" -XAtqc "SELECT relrowsecurity FROM pg_class WHERE oid='maintenance_drill.records'::regclass")"
 policy_count="$(pg_container psql "$DB_URL" -XAtqc "SELECT count(*) FROM pg_policies WHERE schemaname='maintenance_drill' AND tablename='records'")"
 
-test "$target_count" = "$source_count"
-test "$target_checksum" = "$source_checksum"
-test "$rls_enabled" = "t"
-test "$policy_count" = "1"
+echo "source_rows=$source_count target_rows=$target_count"
+echo "source_checksum_length=${#source_checksum} target_checksum_length=${#target_checksum}"
+echo "source_checksum=$source_checksum target_checksum=$target_checksum"
+echo "rls_enabled=$rls_enabled policy_count=$policy_count"
 
-curl --fail --silent --show-error \
-  -H "apikey: $ANON_KEY" "$API_URL/auth/v1/health" >/dev/null
-curl --fail --silent --show-error \
-  -H "apikey: $ANON_KEY" "$API_URL/storage/v1/status" >/dev/null
+[[ "$target_count" == "$source_count" ]] || {
+  echo "::error::Row count mismatch after restore."
+  pg_container psql "$DB_URL" -X -c 'TABLE maintenance_drill.records' >&2 || true
+  exit 1
+}
+[[ "$target_checksum" == "$source_checksum" ]] || {
+  echo "::error::Synthetic checksum mismatch after restore."
+  exit 1
+}
+[[ "$rls_enabled" == "t" ]] || {
+  echo "::error::RLS is not enabled on the restored synthetic table."
+  exit 1
+}
+[[ "$policy_count" == "1" ]] || {
+  echo "::error::Expected one synthetic RLS policy; found $policy_count."
+  pg_container psql "$DB_URL" -X -c "SELECT * FROM pg_policies WHERE schemaname='maintenance_drill'" >&2 || true
+  exit 1
+}
+
+echo "Checking local Auth health endpoint..."
+curl --fail --silent --show-error -H "apikey: $ANON_KEY" "$API_URL/auth/v1/health" >/dev/null
+echo "Checking local Storage health endpoint..."
+curl --fail --silent --show-error -H "apikey: $ANON_KEY" "$API_URL/storage/v1/status" >/dev/null
 
 echo "PASS: clean Supabase local restore"
 echo "PostgreSQL major: 17"
