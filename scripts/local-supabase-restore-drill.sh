@@ -83,12 +83,11 @@ echo "Applying synthetic fixture migrations to disposable source stack..."
   exit 1
 }
 
-pg_container psql "$DB_URL" -X -v ON_ERROR_STOP=1 <<'SQL'
+pg_container psql "$DB_URL" -X -v ON_ERROR_STOP=1 -c "
 INSERT INTO maintenance_drill.records (record_id, record_key, owner_id, payload) VALUES
-('11111111-1111-4111-8111-111111111111', 'fixture-001', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', '{"kind":"synthetic","value":17}'),
-('22222222-2222-4222-8222-222222222222', 'fixture-002', 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', '{"kind":"synthetic","value":29}'),
-('33333333-3333-4333-8333-333333333333', 'fixture-003', 'cccccccc-cccc-4ccc-8ccc-cccccccccccc', '{"kind":"synthetic","value":43}');
-SQL
+('11111111-1111-4111-8111-111111111111', 'fixture-001', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', '{\"kind\":\"synthetic\",\"value\":17}'::jsonb),
+('22222222-2222-4222-8222-222222222222', 'fixture-002', 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', '{\"kind\":\"synthetic\",\"value\":29}'::jsonb),
+('33333333-3333-4333-8333-333333333333', 'fixture-003', 'cccccccc-cccc-4ccc-8ccc-cccccccccccc', '{\"kind\":\"synthetic\",\"value\":43}'::jsonb);"
 
 echo "Inserting and validating synthetic rows..."
 source_major="$(pg_container psql "$DB_URL" -XAtqc 'SHOW server_version_num')"

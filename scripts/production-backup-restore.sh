@@ -40,13 +40,17 @@ require_env() {
 }
 
 source_psql() {
-  docker run --rm --network host --env DB_URL="$SUPABASE_DB_URL" \
-    "$PG_IMAGE" bash -lc 'exec psql "$DB_URL" -X -v ON_ERROR_STOP=1 "$@"' bash "$@"
+  docker run --rm --network host --user "$(id -u):$(id -g)" \
+    --env DB_URL="$SUPABASE_DB_URL" --env HOME=/tmp \
+    --volume "$ROOT:/repo:ro" "$PG_IMAGE" \
+    bash -lc 'exec psql "$DB_URL" -X -v ON_ERROR_STOP=1 "$@"' bash "$@"
 }
 
 local_psql() {
-  docker run --rm --network host --env DB_URL="$LOCAL_DB_URL" \
-    "$PG_IMAGE" bash -lc 'exec psql "$DB_URL" -X -v ON_ERROR_STOP=1 "$@"' bash "$@"
+  docker run --rm --network host --user "$(id -u):$(id -g)" \
+    --env DB_URL="$LOCAL_DB_URL" --env HOME=/tmp \
+    --volume "$ROOT:/repo:ro" --volume "$RESTORED:/restored:ro" "$PG_IMAGE" \
+    bash -lc 'exec psql "$DB_URL" -X -v ON_ERROR_STOP=1 "$@"' bash "$@"
 }
 
 source_pg_dump() {
@@ -56,7 +60,8 @@ source_pg_dump() {
 }
 
 local_pg_restore() {
-  docker run --rm --network host --user "$(id -u):$(id -g)" --env DB_URL="$LOCAL_DB_URL" \
+  docker run --rm --network host --user "$(id -u):$(id -g)" \
+    --env DB_URL="$LOCAL_DB_URL" --env HOME=/tmp \
     --volume "$RESTORED:/backup:ro" "$PG_IMAGE" \
     bash -lc 'exec pg_restore --dbname="$DB_URL" "$@"' bash "$@"
 }
@@ -199,18 +204,18 @@ test -s "$PACKAGE/auth-users-identities.dump"
 source_psql -Atqc "
 SELECT pg_get_triggerdef(t.oid) || ';'
 FROM pg_trigger t
-WHERE t.tgrelid='auth.users'::regclass
+WHERE t.tgrelid IN ('auth.users'::regclass,'auth.identities'::regclass)
   AND NOT t.tgisinternal
 ORDER BY t.tgname" > "$PACKAGE/auth-users-triggers.sql"
 chmod 600 "$PACKAGE"/*
 
-SOURCE_AUTH_FP="$(source_psql -At -f "$ROOT/scripts/auth-restore-fingerprint.sql")"
+SOURCE_AUTH_FP="$(source_psql -At -f "/repo/scripts/auth-restore-fingerprint.sql")"
 if [ -z "$SOURCE_AUTH_FP" ]; then
   echo "::error::Could not calculate the source Auth compatibility fingerprint."
   exit 1
 fi
 
-source_psql -XAt -f "$ROOT/scripts/public-table-row-counts.psql" | sort > "$PACKAGE/public-row-counts.txt"
+source_psql -XAt -f "/repo/scripts/public-table-row-counts.psql" | sort > "$PACKAGE/public-row-counts.txt"
 
 python3 - "$PACKAGE" "$SOURCE_VERSION" "$API_KEY_COUNT" <<'PY'
 import hashlib, json, sys
@@ -287,7 +292,7 @@ if [ "$LOCAL_AUTH_USERS" -ne 0 ] || [ "$LOCAL_AUTH_IDENTITIES" -ne 0 ]; then
   exit 1
 fi
 
-TARGET_AUTH_FP="$(local_psql -At -f "$ROOT/scripts/auth-restore-fingerprint.sql")"
+TARGET_AUTH_FP="$(local_psql -At -f "/repo/scripts/auth-restore-fingerprint.sql")"
 if [ "$SOURCE_AUTH_FP" != "$TARGET_AUTH_FP" ]; then
   echo "::error::Auth users/identities schema differs between source and local Supabase. Restore stopped before importing user data."
   exit 1
@@ -295,20 +300,20 @@ fi
 
 # Reset only migration metadata in the disposable local target, then restore its recorded history.
 local_psql -c 'DROP SCHEMA IF EXISTS supabase_migrations CASCADE'
-local_psql -f "$RESTORED/history-schema.sql"
-local_psql -f "$RESTORED/roles.sql"
-local_psql -f "$RESTORED/schema.sql"
+local_psql -f "/restored/history-schema.sql"
+local_psql -f "/restored/roles.sql"
+local_psql -f "/restored/schema.sql"
 
 local_pg_restore --data-only --disable-triggers --no-owner --no-acl --exit-on-error \
-  --dbname="$LOCAL_DB_URL" /backup/auth-users-identities.dump
-local_psql -f "$RESTORED/data.sql"
-local_psql -f "$RESTORED/history-data.sql"
+  /backup/auth-users-identities.dump
+local_psql -f "/restored/data.sql"
+local_psql -f "/restored/history-data.sql"
 
 if [ -s "$RESTORED/auth-users-triggers.sql" ]; then
-  local_psql -f "$RESTORED/auth-users-triggers.sql"
+  local_psql -f "/restored/auth-users-triggers.sql"
 fi
 
-local_psql -XAt -f "$ROOT/scripts/public-table-row-counts.psql" | sort > "$WORK/restored-public-row-counts.txt"
+local_psql -XAt -f "/repo/scripts/public-table-row-counts.psql" | sort > "$WORK/restored-public-row-counts.txt"
 if ! diff -u "$RESTORED/public-row-counts.txt" "$WORK/restored-public-row-counts.txt"; then
   echo "::error::Restored public table row counts differ from source."
   exit 1
