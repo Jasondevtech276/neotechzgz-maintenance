@@ -3,7 +3,7 @@ WITH app_schemas AS (
   SELECT n.oid, n.nspname, n.nspowner, n.nspacl
   FROM pg_namespace n
   WHERE n.nspname NOT IN (
-    'pg_catalog','information_schema','auth','storage','vault','realtime',
+    'pg_catalog','information_schema','_realtime','auth','storage','vault','realtime',
     'extensions','graphql','graphql_public','pgbouncer','pgsodium',
     'pgsodium_masks','pgmq','cron','net','supabase_functions','supabase_vault'
   )

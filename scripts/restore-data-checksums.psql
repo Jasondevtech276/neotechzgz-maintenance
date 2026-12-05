@@ -5,7 +5,7 @@ WITH app_tables AS (
   JOIN pg_namespace n ON n.oid=c.relnamespace
   WHERE c.relkind IN ('r','p')
     AND n.nspname NOT IN (
-      'pg_catalog','information_schema','auth','storage','vault','realtime',
+      'pg_catalog','information_schema','_realtime','auth','storage','vault','realtime',
       'extensions','graphql','graphql_public','pgbouncer','pgsodium',
       'pgsodium_masks','pgmq','cron','net','supabase_functions','supabase_vault'
     )
@@ -33,7 +33,7 @@ queries AS (
   )
   FROM pg_sequences
   WHERE schemaname NOT IN (
-    'pg_catalog','information_schema','auth','storage','vault','realtime',
+    'pg_catalog','information_schema','_realtime','auth','storage','vault','realtime',
     'extensions','graphql','graphql_public','pgbouncer','pgsodium',
     'pgsodium_masks','pgmq','cron','net','supabase_functions','supabase_vault'
   )
