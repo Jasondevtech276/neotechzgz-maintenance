@@ -94,9 +94,21 @@ echo "Inserting and validating synthetic rows..."
 source_major="$(pg_container psql "$DB_URL" -XAtqc 'SHOW server_version_num')"
 echo "Synthetic source PostgreSQL major: $((source_major / 10000))"
 test "$((source_major / 10000))" -eq 17
-source_checksum="$(pg_container psql "$DB_URL" -XAtqc "SELECT md5(string_agg(record_id::text || record_key || payload::text, '' ORDER BY record_id)) FROM maintenance_drill.records")"
 source_count="$(pg_container psql "$DB_URL" -XAtqc 'SELECT count(*) FROM maintenance_drill.records')"
-test "$source_count" = "3"
+echo "Synthetic source row count: $source_count"
+if [[ ! "$source_count" =~ ^3$ ]]; then
+  echo "::error::Expected exactly 3 synthetic source records; got: $source_count"
+  pg_container psql "$DB_URL" -X -c 'TABLE maintenance_drill.records' >&2 || true
+  exit 1
+fi
+
+source_checksum="$(pg_container psql "$DB_URL" -XAtqc "SELECT md5(coalesce(string_agg(record_id::text || '|' || record_key || '|' || payload::text, E'\n' ORDER BY record_id), '')) FROM maintenance_drill.records")"
+echo "Synthetic source checksum length: ${#source_checksum}"
+if [[ ! "$source_checksum" =~ ^[0-9a-f]{32}$ ]]; then
+  echo "::error::Synthetic source checksum did not produce an MD5 digest."
+  pg_container psql "$DB_URL" -X -c 'TABLE maintenance_drill.records' >&2 || true
+  exit 1
+fi
 
 # Data-only archive: the schema/RLS policy is recreated from the version-controlled migration.
 echo "Creating temporary data-only custom-format dump..."
