@@ -33,7 +33,7 @@ fingerprints AS (
   UNION ALL
   SELECT
     'column',
-    s.nspname||'.'||c.relname||'.'||a.attnum||'.'||a.attname,
+    s.nspname||'.'||c.relname||'.'||a.attnum::text||'.'||a.attname,
     md5(concat_ws('|',
       a.attnum,a.attname,format_type(a.atttypid,a.atttypmod),a.attnotnull,
       coalesce(pg_get_expr(ad.adbin,ad.adrelid),''),
@@ -130,7 +130,7 @@ fingerprints AS (
   UNION ALL
   SELECT
     'default_acl',
-    s.nspname||'.'||d.defaclobjtype||'.'||pg_get_userbyid(d.defaclrole),
+    s.nspname||'.'||d.defaclobjtype::text||'.'||pg_get_userbyid(d.defaclrole),
     md5(coalesce(d.defaclacl::text,''))
   FROM pg_default_acl d
   JOIN app_schemas s ON s.oid=d.defaclnamespace
