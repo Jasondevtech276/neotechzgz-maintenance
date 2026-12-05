@@ -45,7 +45,7 @@ get_local_keys() {
 }
 
 pg_container() {
-  docker run --rm --network host \
+  docker run --rm --interactive --network host \
     --user "$(id -u):$(id -g)" \
     --volume "$WORK:/work:rw" \
     --env DB_URL="$DB_URL" \
