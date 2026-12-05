@@ -1,0 +1,20 @@
+# Local Supabase runtime and temporary project secrets
+supabase/.temp/
+supabase/.env
+.env
+.env.*
+!.env.example
+
+# Backup archives, dumps, identities, and private keys
+*.dump
+*.backup
+*.sql.zst
+*.age
+*.age.sha256
+*.key
+*.pem
+*identity*
+
+# Local runner/test output
+.runner-tmp/
+restore-output/

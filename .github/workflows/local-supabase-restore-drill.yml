@@ -1,0 +1,33 @@
+name: Local Supabase restore drill
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "15 4 * * 1"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: neotechzgz-local-supabase-restore-drill
+  cancel-in-progress: true
+
+jobs:
+  restore-drill:
+    name: Disposable Supabase restore and service health
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      SUPABASE_TELEMETRY_DISABLED: "true"
+    steps:
+      - name: Checkout maintenance repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+
+      - name: Install pinned Supabase CLI
+        uses: supabase/setup-cli@689adcfb80d947100a1eab127289b97d1fb07b13
+        with:
+          version: 3.3.0
+
+      - name: Run disposable local Supabase dump, destroy, and restore
+        shell: bash
+        run: bash scripts/local-supabase-restore-drill.sh
